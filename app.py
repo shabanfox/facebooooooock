@@ -14,6 +14,7 @@ import json
 import socket
 import base64
 import hashlib
+import requests  # 👈 مكتبة جلب التحديثات
 from datetime import datetime
 from PyQt6.QtWidgets import *
 from PyQt6.QtCore import *
@@ -27,6 +28,12 @@ from selenium.webdriver.support import expected_conditions as EC
 from selenium.webdriver.common.keys import Keys
 from selenium.webdriver.common.action_chains import ActionChains
 from webdriver_manager.chrome import ChromeDriverManager
+
+# ==========================================
+# 🌐 إعدادات التحديث من جيت هاب
+# ==========================================
+CURRENT_VERSION = 54.0  # رقم الإصدار الحالي للبرنامج
+GITHUB_REPO = "shabanfox/facebooooooock"  # حسابك ومستودعك على جيت هاب
 
 # 🟢 2. تهيئة مسار العمل لملف الـ EXE 🟢
 if getattr(sys, 'frozen', False):
@@ -140,8 +147,35 @@ def get_safe_driver(options):
         return webdriver.Chrome(service=svc, options=options)
 
 # ==========================================
-# كودك الأصلي (مع دمج لوحة المشترك وتعديل السحب)
+# محركات العمل (Engines)
 # ==========================================
+
+class UpdateCheckerEngine(QThread):
+    update_sig = pyqtSignal(bool, str, str) # (يوجد تحديث؟, رقم الإصدار, رابط التحميل)
+
+    def run(self):
+        try:
+            url = f"https://api.github.com/repos/{GITHUB_REPO}/releases/latest"
+            response = requests.get(url, timeout=5)
+            if response.status_code == 200:
+                data = response.json()
+                # جلب رقم الإصدار (يجب أن يكون الـ Tag في جيت هاب مثلا v55.0)
+                latest_version_str = data['tag_name'].lower().replace('v', '')
+                latest_version = float(latest_version_str)
+                
+                if latest_version > CURRENT_VERSION:
+                    # جلب رابط تحميل أول ملف EXE مرفق في الـ Release، وإن لم يوجد يفتح صفحة التحميل
+                    if data.get('assets') and len(data['assets']) > 0:
+                        download_url = data['assets'][0]['browser_download_url']
+                        self.update_sig.emit(True, str(latest_version), download_url)
+                        return
+                    else:
+                        self.update_sig.emit(True, str(latest_version), data['html_url'])
+                        return
+            
+            self.update_sig.emit(False, "", "")
+        except Exception as e:
+            self.update_sig.emit(False, "", "")
 
 class GroupItemWidget(QWidget):
     def __init__(self, index, name, url, icon_url="", parent=None):
@@ -766,9 +800,8 @@ class GroupJoinerEngine(QThread):
                 subprocess.run('taskkill /F /IM chrome.exe /FI "WINDOWTITLE eq 9225*" /T', shell=True, creationflags=c_flags, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             self.finished_sig.emit()
 
-
 # ==========================================
-# 🟢 5. الواجهة الرئيسية مع إضافة الأيقونة ولوحة المشترك 🟢
+# 🟢 5. الواجهة الرئيسية
 # ==========================================
 
 class FacebookGroupHunterUI(QMainWindow):
@@ -777,7 +810,7 @@ class FacebookGroupHunterUI(QMainWindow):
         self.subscriber_name = sub_name
         self.days_left = days_left
         
-        self.setWindowTitle("Titan FB Marketer Pro V54.0 🚀")
+        self.setWindowTitle(f"Titan FB Marketer Pro V{CURRENT_VERSION} 🚀")
         self.setGeometry(100, 100, 1280, 780)
         self.setLayoutDirection(Qt.LayoutDirection.RightToLeft)
         
@@ -810,12 +843,10 @@ class FacebookGroupHunterUI(QMainWindow):
         central_widget = QWidget()
         self.setCentralWidget(central_widget)
         
-        # تخطيط رئيسي لضم الواجهة واللوحة الجانبية
         main_layout = QHBoxLayout(central_widget)
         main_layout.setContentsMargins(5, 5, 5, 5)
         main_layout.setSpacing(10)
 
-        # إنشاء التبويبات (التابات)
         self.main_tabs = QTabWidget()
         self.tab_fb_poster = QWidget()
         self.tab_interaction = QWidget()
@@ -831,10 +862,9 @@ class FacebookGroupHunterUI(QMainWindow):
         
         self.load_all_accounts()
         
-        # إضافة التابات للواجهة (على اليمين)
         main_layout.addWidget(self.main_tabs, 1)
 
-        # 🟢 اللوحة الجانبية لبيانات المشترك (على الشمال) 🟢
+        # 🟢 اللوحة الجانبية 🟢
         sub_frame = QFrame()
         sub_frame.setFixedWidth(200)
         sub_frame.setStyleSheet("QFrame { background-color: #08080c; border-radius: 8px; border: 1px solid #1e1e2d; }")
@@ -874,12 +904,45 @@ class FacebookGroupHunterUI(QMainWindow):
 
         sub_layout.addStretch()
         
-        lbl_version = QLabel("Titan FB Marketer Pro\nVersion 54.0")
+        lbl_version = QLabel(f"Titan FB Marketer Pro\nVersion {CURRENT_VERSION}")
         lbl_version.setAlignment(Qt.AlignmentFlag.AlignCenter)
         lbl_version.setStyleSheet("color: #374151; font-size: 11px; font-weight: bold; border: none; background: transparent; margin-bottom: 10px;")
         sub_layout.addWidget(lbl_version)
 
+        # 🟢 زر التحديث 🟢
+        self.btn_update = QPushButton("🔄 فحص التحديثات")
+        self.btn_update.setStyleSheet("background-color: #0284c7; color: white; font-weight: bold; padding: 6px; border-radius: 4px; margin-bottom: 10px;")
+        self.btn_update.clicked.connect(self.check_for_updates)
+        sub_layout.addWidget(self.btn_update)
+
         main_layout.addWidget(sub_frame)
+
+    # دالة زر فحص التحديث
+    def check_for_updates(self):
+        self.btn_update.setText("⏳ جاري الفحص...")
+        self.btn_update.setEnabled(False)
+        
+        self.update_worker = UpdateCheckerEngine()
+        self.update_worker.update_sig.connect(self.on_update_check_finished)
+        self.update_worker.start()
+
+    # استقبال نتيجة الفحص
+    def on_update_check_finished(self, has_update, latest_version, download_url):
+        self.btn_update.setEnabled(True)
+        self.btn_update.setText("🔄 فحص التحديثات")
+        
+        if has_update:
+            reply = QMessageBox.question(
+                self, 
+                'تحديث جديد متاح 🎉', 
+                f'يتوفر إصدار جديد (V{latest_version}).\nهل تريد فتح رابط التحميل الآن؟', 
+                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+                QMessageBox.StandardButton.Yes
+            )
+            if reply == QMessageBox.StandardButton.Yes:
+                webbrowser.open(download_url)
+        else:
+            QMessageBox.information(self, "التحديثات", "أنت تستخدم أحدث إصدار متاح! ✅")
 
     def load_all_accounts(self):
         profiles_dir = os.path.join(BASE_DIR, "titan_profiles")
